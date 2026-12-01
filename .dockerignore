@@ -1,0 +1,13 @@
+target/
+.git/
+.idea/
+*.iml
+mvnw
+mvnw.cmd
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+backup.sql

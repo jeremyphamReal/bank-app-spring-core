@@ -18,6 +18,13 @@ target/
 *.iws
 *.iml
 *.ipr
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/secrets/
+/backup.sql
 
 ### NetBeans ###
 /nbproject/private/

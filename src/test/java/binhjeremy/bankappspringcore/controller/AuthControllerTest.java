@@ -59,7 +59,9 @@ class AuthControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.token").value(token));
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.message").value("Đăng nhập thành công"))
+                .andExpect(jsonPath("$.data.token").value(token));
 
         ArgumentCaptor<UsernamePasswordAuthenticationToken> authenticationCaptor =
                 ArgumentCaptor.forClass(UsernamePasswordAuthenticationToken.class);
