@@ -1,7 +1,10 @@
 package binhjeremy.bankappspringcore.service;
 
+import binhjeremy.bankappspringcore.exception.UsernameAlreadyExistsException;
 import binhjeremy.bankappspringcore.models.Account;
 import binhjeremy.bankappspringcore.models.DTO.TransactionType;
+import binhjeremy.bankappspringcore.models.DTO.response.AccountResponse;
+import binhjeremy.bankappspringcore.models.DTO.response.TransferResponse;
 import binhjeremy.bankappspringcore.models.Transaction;
 import binhjeremy.bankappspringcore.repository.AccountRepo;
 import binhjeremy.bankappspringcore.repository.TransactionRepo;
@@ -11,6 +14,8 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -24,9 +29,32 @@ public class AccountServiceTest {
     private AccountRepo accountRepo;
     @Mock
     private TransactionRepo transactionRepo;
+    @Mock
+    private PasswordEncoder passwordEncoder;
 
     @InjectMocks
     private AccountService accountService;
+
+    @Test
+    void registerAccount_shouldRejectExistingUsername() {
+        when(accountRepo.findByUsername("existing")).thenReturn(Optional.of(new Account()));
+
+        assertThrows(UsernameAlreadyExistsException.class,
+                () -> accountService.registerAccount("existing", "password"));
+
+        verify(accountRepo, never()).saveAndFlush(any(Account.class));
+    }
+
+    @Test
+    void registerAccount_shouldConvertUniqueConstraintViolationToConflictException() {
+        when(accountRepo.findByUsername("new-user")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode("password")).thenReturn("encoded-password");
+        when(accountRepo.saveAndFlush(any(Account.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate username"));
+
+        assertThrows(UsernameAlreadyExistsException.class,
+                () -> accountService.registerAccount("new-user", "password"));
+    }
 
     // 1. Test Deposit thành công
     @Test
@@ -44,8 +72,8 @@ public class AccountServiceTest {
         when(accountRepo.save(account)).thenReturn(account);
         when(transactionRepo.save(ArgumentMatchers.any(Transaction.class))).thenAnswer(i -> i.getArgument(0));
 
-        Account updatedAccount = accountService.deposit(username, depositAmount);
-        assertEquals(expectedBalance, updatedAccount.getBalance());
+        AccountResponse updatedAccount = accountService.deposit(username, depositAmount);
+        assertEquals(expectedBalance, updatedAccount.balance());
         assertEquals(expectedBalance, account.getBalance());
 
         verify(accountRepo, times(1)).findByUsernameWithLock(username);
@@ -68,9 +96,9 @@ public class AccountServiceTest {
         when(accountRepo.findByUsernameWithLock(username)).thenReturn(Optional.of(account));
         when(accountRepo.save(account)).thenReturn(account);
 
-        Account updatedAccount = accountService.withdraw(username, withdrawAmount);
+        AccountResponse updatedAccount = accountService.withdraw(username, withdrawAmount);
 
-        assertEquals(expectedBalance, updatedAccount.getBalance());
+        assertEquals(expectedBalance, updatedAccount.balance());
         verify(accountRepo).findByUsernameWithLock(username);
         verify(accountRepo).save(account);
         verify(transactionRepo).save(argThat(transaction ->
@@ -121,9 +149,11 @@ public class AccountServiceTest {
         when(accountRepo.findByUsernameWithLock(fromUsername)).thenReturn(Optional.of(fromAccount));
         when(accountRepo.findByUsernameWithLock(toUsername)).thenReturn(Optional.of(toAccount));
 
-        Account result = accountService.transfer(fromUsername, toUsername, transferAmount);
+        TransferResponse result = accountService.transfer(fromUsername, toUsername, transferAmount);
 
-        assertEquals(fromAccount, result);
+        assertEquals(toUsername, result.toUsername());
+        assertEquals(transferAmount, result.transferredAmount());
+        assertEquals(new BigDecimal("700000"), result.remainingBalance());
         assertEquals(new BigDecimal("700000"), fromAccount.getBalance());
         assertEquals(new BigDecimal("800000"), toAccount.getBalance());
         verify(accountRepo).findByUsernameWithLock(fromUsername);
@@ -158,8 +188,8 @@ public class AccountServiceTest {
         when(accountRepo.findByUsernameWithLock(fromUsername)).thenReturn(Optional.of(fromAccount));
         when(accountRepo.findByUsernameWithLock(toUsername)).thenReturn(Optional.of(toAccount));
 
-        RuntimeException exception = assertThrows(
-                RuntimeException.class,
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
                 () -> accountService.transfer(fromUsername, toUsername, transferAmount)
         );
 

@@ -1,12 +1,16 @@
 package binhjeremy.bankappspringcore.service;
 
+import binhjeremy.bankappspringcore.exception.UsernameAlreadyExistsException;
 import binhjeremy.bankappspringcore.models.Account;
 import binhjeremy.bankappspringcore.models.DTO.TransactionType;
+import binhjeremy.bankappspringcore.models.DTO.response.AccountResponse;
 import binhjeremy.bankappspringcore.models.DTO.response.TransactionResponse;
+import binhjeremy.bankappspringcore.models.DTO.response.TransferResponse;
 import binhjeremy.bankappspringcore.models.Transaction;
 import binhjeremy.bankappspringcore.repository.AccountRepo;
 import binhjeremy.bankappspringcore.repository.TransactionRepo;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -19,12 +23,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.List;
 
 @Service
 public class AccountService implements UserDetailsService {
@@ -43,20 +45,31 @@ public class AccountService implements UserDetailsService {
                 .orElseThrow(() -> new UsernameNotFoundException("Username not found"));
     }
 
+    @Transactional(readOnly = true)
+    public AccountResponse getAccountProfile(String username) {
+        return AccountResponse.from(findAccountByName(username));
+    }
+
     @Transactional
     public Account findAccountWithLock(String username) {
         return accountRepo.findByUsernameWithLock(username)
                 .orElseThrow(() -> new UsernameNotFoundException("Username not found"));
     }
+    @Transactional
     public Account registerAccount(String username, String password) {
-        if(accountRepo.findByUsernameWithLock(username).isPresent()){
-            throw new UsernameNotFoundException("Username already exists");
+        if (accountRepo.findByUsername(username).isPresent()) {
+            throw new UsernameAlreadyExistsException();
         }
         Account account = new Account();
         account.setUsername(username);
         account.setPassword(passwordEncoder.encode(password));
         account.setBalance(BigDecimal.ZERO);
-        return accountRepo.save(account);
+        try {
+            // The unique database constraint also catches concurrent registrations after the existence check.
+            return accountRepo.saveAndFlush(account);
+        } catch (DataIntegrityViolationException ex) {
+            throw new UsernameAlreadyExistsException();
+        }
     }
 
     public void changePassword(String username, String oldPassword, String newPassword) {
@@ -73,7 +86,7 @@ public class AccountService implements UserDetailsService {
     }
 
     @Transactional
-    public Account deposit(String username, BigDecimal amount) {
+    public AccountResponse deposit(String username, BigDecimal amount) {
 
         Account account = findAccountWithLock(username);
         account.setBalance(account.getBalance().add(amount));
@@ -84,11 +97,11 @@ public class AccountService implements UserDetailsService {
 
         transactionRepo.save(transaction);
 
-        return accountRepo.save(account);
+        return AccountResponse.from(accountRepo.save(account));
     }
 
     @Transactional
-    public Account withdraw(String username, BigDecimal amount) {
+    public AccountResponse withdraw(String username, BigDecimal amount) {
         Account account = findAccountWithLock(username);
         if(account.getBalance().compareTo(amount) < 0){
             throw new IllegalStateException("Insufficient funds");
@@ -100,18 +113,13 @@ public class AccountService implements UserDetailsService {
         );
         transactionRepo.save(transaction);
 
-        return accountRepo.save(account);
+        return AccountResponse.from(accountRepo.save(account));
     }
 
     public Page<TransactionResponse> getTransactionHistory(String username, int page, int size){
         Pageable pageable = PageRequest.of(page, size);
         Page<Transaction> transactionPage = transactionRepo.findByAccountUsernameOrderByDateTimeDesc(username, pageable);
-        return transactionPage.map(tx -> new  TransactionResponse(
-                tx.getId(),
-                tx.getAmount(),
-                tx.getType(),
-                tx.getDateTime()
-        ));
+        return transactionPage.map(TransactionResponse::from);
     }
 
     @Override
@@ -133,7 +141,7 @@ public class AccountService implements UserDetailsService {
     }
 
     @Transactional
-    public Account transfer(String fromUsername, String toUsername, BigDecimal amount) {
+    public TransferResponse transfer(String fromUsername, String toUsername, BigDecimal amount) {
         Account fromAccount = accountRepo.findByUsernameWithLock(fromUsername)
                 .orElseThrow(() -> new UsernameNotFoundException("Deposit account does not exist"));
 
@@ -141,7 +149,7 @@ public class AccountService implements UserDetailsService {
                 .orElseThrow(() -> new UsernameNotFoundException("Receiving account does not exist"));
 
         if(fromAccount.getBalance().compareTo(amount) < 0){
-            throw new RuntimeException("Insufficient funds");
+            throw new IllegalStateException("Insufficient funds");
         }
         fromAccount.setBalance(fromAccount.getBalance().subtract(amount));
         toAccount.setBalance(toAccount.getBalance().add(amount));
@@ -159,6 +167,12 @@ public class AccountService implements UserDetailsService {
         );
         transactionRepo.save(creditTransaction);
 
-        return fromAccount;
+        return new TransferResponse(
+                "TXN" + System.currentTimeMillis(),
+                toUsername,
+                amount,
+                fromAccount.getBalance(),
+                LocalDateTime.now()
+        );
     }
 }

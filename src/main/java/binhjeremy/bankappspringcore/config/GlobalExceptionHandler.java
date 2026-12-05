@@ -1,17 +1,28 @@
 package binhjeremy.bankappspringcore.config;
 
+import binhjeremy.bankappspringcore.exception.UsernameAlreadyExistsException;
 import binhjeremy.bankappspringcore.models.DTO.response.ApiResponse;
+import jakarta.validation.ConstraintViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -19,6 +30,8 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    private static final Logger logger = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
     // =================================================================
     // NHÓM 1: LỖI VALIDATION (Dữ liệu đầu vào sai - HTTP 400)
     // =================================================================
@@ -35,6 +48,17 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(
                 new ApiResponse<>(400, "Dữ liệu không hợp lệ", errors, LocalDateTime.now())
         );
+    }
+
+    @ExceptionHandler({
+            ConstraintViolationException.class,
+            HandlerMethodValidationException.class,
+            HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class,
+            MissingServletRequestParameterException.class
+    })
+    public ResponseEntity<ApiResponse<Void>> handleBadRequest(Exception ex) {
+        return ResponseEntity.badRequest().body(ApiResponse.error(400, "Dữ liệu yêu cầu không hợp lệ"));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -56,14 +80,35 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(UsernameAlreadyExistsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUsernameAlreadyExists(UsernameAlreadyExistsException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(
+                ApiResponse.error(HttpStatus.CONFLICT.value(), ex.getMessage())
+        );
+    }
+
     // =================================================================
     // NHÓM 3: LỖI TÀI NGUYÊN KHÔNG TÌM THẤY (HTTP 404)
     // =================================================================
 
-    @ExceptionHandler(UsernameNotFoundException.class)
-    public ResponseEntity<ApiResponse<Void>> handleUserNotFound(UsernameNotFoundException ex) {
+    @ExceptionHandler({UsernameNotFoundException.class, NoResourceFoundException.class})
+    public ResponseEntity<ApiResponse<Void>> handleNotFound(Exception ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
-                ApiResponse.error(404, ex.getMessage())
+                ApiResponse.error(404, "Không tìm thấy tài nguyên")
+        );
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex) {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(
+                ApiResponse.error(405, "Phương thức HTTP không được hỗ trợ")
+        );
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).body(
+                ApiResponse.error(415, "Content-Type không được hỗ trợ")
         );
     }
 
@@ -93,11 +138,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGlobalException(Exception ex, WebRequest request) {
-        // Ghi log lỗi ra màn hình console để Dev dễ debug
-        System.err.println("🔥 LỖI HỆ THỐNG TẠI: " + request.getDescription(false));
-        ex.printStackTrace();
+        logger.error("Unhandled exception while handling {}", request.getDescription(false), ex);
 
-        // Trả về thông báo chung chung cho Client (không lộ chi tiết lỗi DB)
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(
                 ApiResponse.error(500, "Đã có lỗi xảy ra từ phía Server. Vui lòng thử lại sau!")
         );

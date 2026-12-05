@@ -42,7 +42,8 @@ controller  ->  service  ->  repository  ->  MySQL
 ```
 
 - **Controllers** expose HTTP endpoints and map authenticated users to the current account.
-- **AccountService** contains authentication, password, balance, transfer, and transaction-history logic.
+- **AuthService** authenticates login credentials and issues JWTs; `AuthController` delegates the login request and returns the response.
+- **AccountService** contains password, balance, transfer, and transaction-history logic.
 - **Repositories** use Spring Data JPA for persistence.
 - **JWT filter** extracts and validates bearer tokens before protected requests reach controllers.
 - **DTOs** prevent controllers from returning the persistence entities directly for the main API responses.
@@ -56,13 +57,12 @@ The application runs on port `9000` by default.
 | `POST` | `/api/v1/auth/login` | No | Authenticate and return a JWT |
 | `GET` | `/api/v1/accounts/me` | Yes | Get the authenticated user's profile and balance |
 | `PUT` | `/api/v1/accounts/change-password` | Yes | Change the authenticated user's password |
-| `POST` | `/api/v1/transactions/deposit` | Yes* | Deposit money into the current account |
-| `POST` | `/api/v1/transactions/withdraw` | Yes* | Withdraw money from the current account |
-| `POST` | `/api/v1/transactions/transfer` | Yes* | Transfer money to another account |
-| `GET` | `/api/v1/transactions/history` | Yes* | Get paginated transaction history |
-| `POST` | `/api/v1/transfers/transfer` | Yes* | Alternative transfer endpoint |
+| `POST` | `/api/v1/transactions/deposit` | Yes | Deposit money into the current account |
+| `POST` | `/api/v1/transactions/withdraw` | Yes | Withdraw money from the current account |
+| `POST` | `/api/v1/transactions/transfer` | Yes | Transfer money to another account |
+| `GET` | `/api/v1/transactions/history` | Yes | Get paginated transaction history |
 
-`*` The intended behavior is authenticated access. The current security configuration permits `/api/v1/transactions/**`; this is documented as a security item to fix before production use.
+Authentication and authorization failures use the same `ApiResponse` JSON envelope as MVC errors. Duplicate usernames return `409 Conflict`; the database unique constraint also protects concurrent registrations. Existing databases must be checked for null or duplicate usernames before Hibernate applies the non-null unique constraint.
 
 ### Login example
 
@@ -180,14 +180,14 @@ src/
 
 The following items should be addressed before presenting this as a production-grade banking backend:
 
-1. **Fix authorization rules.** `POST /api/v1/transactions/**` and `GET /api/v1/accounts/**` are currently configured as permitted routes, which can bypass the intended authentication boundary. Restrict them to authenticated users and test the security rules with `MockMvc`.
+1. **Expand authorization tests.** Endpoints other than login require authentication; add full filter-chain `MockMvc` tests for authenticated and unauthenticated access.
 2. **Remove secrets from configuration.** Database credentials, JWT secrets, SQL logging, and verbose Spring Security logging must not be hardcoded or enabled in production. Use environment variables or a secrets manager.
 3. **Add registration API and validation.** `AccountService` contains registration logic, but there is no active registration controller and the current login/password DTOs have limited validation constraints.
 4. **Validate monetary inputs consistently.** Reject null, zero, negative, and excessively precise amounts for deposits and withdrawals, not only transfers. Consider storing money as integer minor units or enforcing a strict scale.
 5. **Prevent self-transfers explicitly.** The current service allows a transfer where sender and recipient are the same account. Return a clear client error instead.
-6. **Use domain-specific exceptions.** Replace generic `RuntimeException` and ambiguous `UsernameNotFoundException` usage with exceptions mapped by a centralized `@RestControllerAdvice`.
+6. **Complete domain-specific exception handling.** Replace remaining generic runtime and ambiguous not-found exceptions with specific exception types mapped by a centralized `@RestControllerAdvice`.
 7. **Improve transaction consistency.** Save both account updates and both transfer records atomically, and define a deterministic lock order to reduce deadlock risk under concurrent transfers.
-8. **Add database constraints.** Enforce unique usernames, non-negative balances, required fields, and suitable indexes at the database level.
+8. **Complete database constraints.** Add non-negative balance constraints, remaining required-field constraints, and suitable indexes; the username unique constraint is now defined on the entity.
 9. **Fix response and error contracts.** The `ApiResponse.success(data, message)` overload currently does not use the supplied message. Standardize response generics and validation/error payloads.
 10. **Clean up the build and architecture.** Remove duplicate Maven dependencies, use constructor injection consistently, remove legacy/commented controller code, rename classes to standard Java conventions, and separate transfer responsibilities from the general account service.
 11. **Expand test coverage.** Add tests for invalid input, missing users, login failures, expired/invalid JWTs, password changes, transaction history mapping, controller authorization, and concurrent balance updates.
