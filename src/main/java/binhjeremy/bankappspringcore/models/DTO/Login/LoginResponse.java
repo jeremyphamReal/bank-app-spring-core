@@ -1,4 +1,4 @@
 package binhjeremy.bankappspringcore.models.DTO.Login;
 
-public record LoginResponse() {
+public record LoginResponse(String token) {
 }
