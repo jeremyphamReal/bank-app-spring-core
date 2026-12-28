@@ -1,5 +1,6 @@
 package binhjeremy.bankappspringcore.config;
 
+import binhjeremy.bankappspringcore.exception.IdempotencyKeyReuseException;
 import binhjeremy.bankappspringcore.exception.UsernameAlreadyExistsException;
 import binhjeremy.bankappspringcore.models.DTO.response.ApiResponse;
 import jakarta.validation.ConstraintViolationException;
@@ -10,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.validation.FieldError;
@@ -80,6 +82,13 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(IdempotencyKeyReuseException.class)
+    public ResponseEntity<ApiResponse<Void>> handleIdempotencyKeyReuse(IdempotencyKeyReuseException ex) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(
+                ApiResponse.error(HttpStatus.UNPROCESSABLE_CONTENT.value(), ex.getMessage())
+        );
+    }
+
     @ExceptionHandler(UsernameAlreadyExistsException.class)
     public ResponseEntity<ApiResponse<Void>> handleUsernameAlreadyExists(UsernameAlreadyExistsException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(
@@ -121,6 +130,15 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleBadCredentials(BadCredentialsException ex) {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
                 ApiResponse.error(401, "Tài khoản hoặc mật khẩu không chính xác")
+        );
+    }
+
+    // Tài khoản bị tạm khóa do đăng nhập sai nhiều lần
+    @ExceptionHandler(LockedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleLocked(LockedException ex) {
+        return ResponseEntity.status(HttpStatus.LOCKED).body(
+                ApiResponse.error(HttpStatus.LOCKED.value(),
+                        "Tài khoản tạm khóa do đăng nhập sai nhiều lần. Vui lòng thử lại sau")
         );
     }
 
