@@ -54,15 +54,34 @@ The application runs on port `9000` by default.
 
 | Method | Endpoint | Authentication | Description |
 |---|---|---:|---|
-| `POST` | `/api/v1/auth/login` | No | Authenticate and return a JWT |
+| `POST` | `/api/v1/auth/register` | No | Create an account (username stored lowercase); returns `201 Created` |
+| `POST` | `/api/v1/auth/login` | No | Authenticate and return a JWT (`423 Locked` after repeated wrong passwords) |
+| `POST` | `/api/v1/auth/logout-all` | Yes | Revoke every token of the current user on every device |
 | `GET` | `/api/v1/accounts/me` | Yes | Get the authenticated user's profile and balance |
 | `PUT` | `/api/v1/accounts/change-password` | Yes | Change the authenticated user's password |
-| `POST` | `/api/v1/transactions/deposit` | Yes | Deposit money into the current account |
+| `POST` | `/api/v1/transactions/deposit` | Yes | Sandbox only: top up the current account. Returns `403` unless `bank.deposit.enabled=true` (on in the `dev` profile) |
 | `POST` | `/api/v1/transactions/withdraw` | Yes | Withdraw money from the current account |
-| `POST` | `/api/v1/transactions/transfer` | Yes | Transfer money to another account |
+| `POST` | `/api/v1/transactions/transfer` | Yes | Transfer money to another account (optional `Idempotency-Key` header) |
 | `GET` | `/api/v1/transactions/history` | Yes | Get paginated transaction history |
 
 Authentication and authorization failures use the same `ApiResponse` JSON envelope as MVC errors. Duplicate usernames return `409 Conflict`; the database unique constraint also protects concurrent registrations. Existing databases must be checked for null or duplicate usernames before Hibernate applies the non-null unique constraint.
+
+### Banking safeguards
+
+- **Idempotent transfers.** Send a unique `Idempotency-Key` header (e.g. a UUID generated when the user
+  presses "Send") with each transfer. Retrying with the same key returns the original result instead of
+  moving the money again, even for concurrent duplicates. Reusing a key for a different recipient or amount
+  returns `422`. The header is optional for backward compatibility, but clients should always send it.
+- **Transfer limits.** `bank.transfer-limits.per-transaction` and `bank.transfer-limits.daily` (total
+  outgoing transfers since local midnight). Exceeding either returns `409`.
+- **Login lockout.** After `bank.login-lockout.max-failed-attempts` consecutive wrong passwords the account
+  is locked for `bank.login-lockout.lock-duration`; login then returns `423` even with the right password.
+- **Token revocation.** Changing the password or calling `/auth/logout-all` invalidates every token issued
+  before, including the one used for the request.
+- **Audit log.** Registrations, logins (success, failure, lock), password changes, session revocations and
+  every deposit, withdrawal and transfer are written to the `audit_log` table with client IP and User-Agent.
+  Rejected actions are recorded in their own transaction, so they are kept even when the action rolls back.
+  Behind a reverse proxy, set `server.forward-headers-strategy` so the real client IP is recorded.
 
 ### Login example
 
@@ -132,7 +151,20 @@ jwt.secret=${JWT_SECRET}
 server.port=9000
 ```
 
-For a real deployment, replace `spring.jpa.hibernate.ddl-auto=update` with a migration-based workflow such as Flyway or Liquibase.
+### Schema migrations (Flyway)
+
+The schema is managed by Flyway migrations in `src/main/resources/db/migration`; Hibernate runs with
+`ddl-auto=validate` and refuses to start if the entities and the database disagree.
+
+- A new, empty database receives every migration (`V1`, `V2`, ...).
+- A database created before Flyway was introduced (by the old `ddl-auto=update`) is baselined at `V1`
+  and only receives `V2` onwards (`spring.flyway.baseline-on-migrate=true`).
+- **Back up the database before deploying a new migration.** MySQL cannot roll back DDL, so a migration
+  that fails halfway leaves the schema partially changed and Flyway marks it as failed; restore the
+  backup, fix the script, then run again.
+- Never edit a migration that has already been applied anywhere; add a new `V<n>__...sql` instead.
+- Tests use H2 with the schema generated from the entities (`spring.flyway.enabled=false`), so the
+  migrations themselves are only exercised against MySQL.
 
 ### Run
 
@@ -147,6 +179,13 @@ On Windows:
 ```
 
 The API is available at `http://localhost:9000`.
+
+The default configuration is production-safe (no SQL logging, Spring Security logs at `INFO`).
+For local debugging, enable the `dev` profile to turn on SQL and security `DEBUG` logs:
+
+```bash
+SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run
+```
 
 ### Test
 
