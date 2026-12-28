@@ -382,8 +382,8 @@ public class AccountServiceTest {
         toAccount.setUsername(toUsername);
         toAccount.setBalance(new BigDecimal("500000"));
 
-        when(accountRepo.findByUsernameWithLock(fromUsername)).thenReturn(Optional.of(fromAccount));
-        when(accountRepo.findByUsernameWithLock(toUsername)).thenReturn(Optional.of(toAccount));
+        stubTransferAccount(fromUsername, fromAccount);
+        stubTransferAccount(toUsername, toAccount);
 
         TransferResponse result = accountService.transfer(fromUsername, toUsername, transferAmount);
 
@@ -392,8 +392,8 @@ public class AccountServiceTest {
         assertEquals(new BigDecimal("700000"), result.remainingBalance());
         assertEquals(new BigDecimal("700000"), fromAccount.getBalance());
         assertEquals(new BigDecimal("800000"), toAccount.getBalance());
-        verify(accountRepo).findByUsernameWithLock(fromUsername);
-        verify(accountRepo).findByUsernameWithLock(toUsername);
+        verify(accountRepo).findByIdWithLock(fromAccount.getId());
+        verify(accountRepo).findByIdWithLock(toAccount.getId());
         verify(accountRepo).save(fromAccount);
         verify(accountRepo).save(toAccount);
         verify(transactionRepo).save(argThat(transaction ->
@@ -412,8 +412,8 @@ public class AccountServiceTest {
     void transfer_shouldSucceed_whenTransferringExactBalance() {
         Account sender = account("sender", "100000");
         Account receiver = account("receiver", "50000");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
 
         TransferResponse response = accountService.transfer(
                 "sender", "receiver", new BigDecimal("100000"));
@@ -466,8 +466,8 @@ public class AccountServiceTest {
     void transfer_recordsSharedReferenceCounterpartiesAndBalancesAfter() {
         Account sender = account("sender", "1000");
         Account receiver = account("receiver", "500");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
 
         TransferResponse response = accountService.transfer("sender", "receiver", new BigDecimal("300"));
 
@@ -493,37 +493,40 @@ public class AccountServiceTest {
     }
 
     @Test
-    void transfer_locksAccountsInTheSameOrder_whenRecipientIsTypedInDifferentCase() {
-        // On a case-insensitive collation "BOB" and "bob" are the same row. A case-sensitive comparison
-        // would lock bob first for alice -> "BOB" ('B' < 'a') but alice first for bob -> "alice": deadlock.
+    void transfer_locksAccountsInIdOrder_whateverCaseTheNamesAreTypedIn() {
+        // The database resolves "BOB" and "bob" to the same id, so the lock order no longer depends on how
+        // the name was typed (or on how Java and the collation compare case and accents).
         Account alice = account("alice", "1000");
+        alice.setId(2L);
         Account bob = account("bob", "1000");
-        when(accountRepo.findByUsernameWithLock("alice")).thenReturn(Optional.of(alice));
-        when(accountRepo.findByUsernameWithLock("BOB")).thenReturn(Optional.of(bob));
-        when(accountRepo.findByUsernameWithLock("bob")).thenReturn(Optional.of(bob));
+        bob.setId(1L);
+        stubTransferAccount("alice", alice);
+        stubTransferAccount("BOB", bob);
+        stubTransferAccount("bob", bob);
 
         accountService.transfer("alice", "BOB", BigDecimal.ONE);
         accountService.transfer("bob", "alice", BigDecimal.ONE);
 
         var inOrder = inOrder(accountRepo);
-        inOrder.verify(accountRepo).findByUsernameWithLock("alice");
-        inOrder.verify(accountRepo).findByUsernameWithLock("BOB");
-        inOrder.verify(accountRepo).findByUsernameWithLock("alice");
-        inOrder.verify(accountRepo).findByUsernameWithLock("bob");
+        inOrder.verify(accountRepo).findByIdWithLock(1L);
+        inOrder.verify(accountRepo).findByIdWithLock(2L);
+        inOrder.verify(accountRepo).findByIdWithLock(1L);
+        inOrder.verify(accountRepo).findByIdWithLock(2L);
     }
 
     @Test
     void transfer_rejectsWhenBothUsernamesResolveToTheSameAccount() {
-        // A case-insensitive collation resolves "Bob" and "bob" to one row, i.e. one entity instance.
+        // A case-insensitive collation resolves "Bob" and "bob" to one row, i.e. one id.
         Account bob = account("bob", "100");
-        when(accountRepo.findByUsernameWithLock("Bob")).thenReturn(Optional.of(bob));
-        when(accountRepo.findByUsernameWithLock("bob")).thenReturn(Optional.of(bob));
+        stubTransferAccount("Bob", bob);
+        stubTransferAccount("bob", bob);
 
         IllegalStateException exception = assertThrows(IllegalStateException.class,
                 () -> accountService.transfer("bob", "Bob", BigDecimal.ONE));
 
         assertEquals("Cannot transfer to the same account", exception.getMessage());
         assertEquals(new BigDecimal("100"), bob.getBalance());
+        verify(accountRepo, never()).findByIdWithLock(any());
         verify(accountRepo, never()).save(any(Account.class));
         verifyNoInteractions(transactionRepo);
     }
@@ -545,7 +548,7 @@ public class AccountServiceTest {
 
     @Test
     void transfer_throwsWhenSenderDoesNotExist() {
-        when(accountRepo.findByUsernameWithLock("missing")).thenReturn(Optional.empty());
+        when(accountRepo.findIdByUsername("missing")).thenReturn(Optional.empty());
 
         assertThrows(UsernameNotFoundException.class,
                 () -> accountService.transfer("missing", "receiver", BigDecimal.ONE));
@@ -555,37 +558,59 @@ public class AccountServiceTest {
 
     @Test
     void transfer_throwsWhenReceiverDoesNotExist() {
-        // "missing" sorts before "sender", so the receiver is locked first and the
-        // transfer stops before the sender row is touched.
-        when(accountRepo.findByUsernameWithLock("missing")).thenReturn(Optional.empty());
+        // Both ids are resolved before any lock, so a missing receiver locks nothing.
+        stubTransferAccount("sender", account("sender", "100"));
+        when(accountRepo.findIdByUsername("missing")).thenReturn(Optional.empty());
 
         UsernameNotFoundException exception = assertThrows(UsernameNotFoundException.class,
                 () -> accountService.transfer("sender", "missing", BigDecimal.ONE));
         assertEquals("Receiving account does not exist", exception.getMessage());
-        verify(accountRepo, never()).findByUsernameWithLock("sender");
+        verify(accountRepo, never()).findByIdWithLock(any());
         verify(accountRepo, never()).save(any(Account.class));
         verifyNoInteractions(transactionRepo);
     }
 
     @Test
-    void transfer_locksAccountsInUsernameOrder_regardlessOfDirection() {
+    void transfer_locksAccountsInIdOrder_regardlessOfDirection() {
+        // Ids deliberately disagree with alphabetical order: the lock order follows the id.
         Account alice = account("alice", "1000");
+        alice.setId(20L);
         Account bob = account("bob", "1000");
-        when(accountRepo.findByUsernameWithLock("alice")).thenReturn(Optional.of(alice));
-        when(accountRepo.findByUsernameWithLock("bob")).thenReturn(Optional.of(bob));
+        bob.setId(10L);
+        stubTransferAccount("alice", alice);
+        stubTransferAccount("bob", bob);
 
         accountService.transfer("alice", "bob", BigDecimal.ONE);
         accountService.transfer("bob", "alice", BigDecimal.ONE);
 
-        // Both directions must lock "alice" before "bob" so concurrent opposite
+        // Both directions must lock bob (id 10) before alice (id 20) so concurrent opposite
         // transfers cannot deadlock.
         var inOrder = inOrder(accountRepo);
-        inOrder.verify(accountRepo).findByUsernameWithLock("alice");
-        inOrder.verify(accountRepo).findByUsernameWithLock("bob");
-        inOrder.verify(accountRepo).findByUsernameWithLock("alice");
-        inOrder.verify(accountRepo).findByUsernameWithLock("bob");
+        inOrder.verify(accountRepo).findByIdWithLock(10L);
+        inOrder.verify(accountRepo).findByIdWithLock(20L);
+        inOrder.verify(accountRepo).findByIdWithLock(10L);
+        inOrder.verify(accountRepo).findByIdWithLock(20L);
         assertEquals(new BigDecimal("1000"), alice.getBalance());
         assertEquals(new BigDecimal("1000"), bob.getBalance());
+    }
+
+    @Test
+    void transfer_throwsWhenAnAccountDisappearsBetweenLookupAndLock() {
+        when(accountRepo.findIdByUsername("sender")).thenReturn(Optional.of(1L));
+        when(accountRepo.findIdByUsername("receiver")).thenReturn(Optional.of(2L));
+        when(accountRepo.findByIdWithLock(1L)).thenReturn(Optional.empty());
+
+        UsernameNotFoundException senderGone = assertThrows(UsernameNotFoundException.class,
+                () -> accountService.transfer("sender", "receiver", BigDecimal.ONE));
+        assertEquals("Deposit account does not exist", senderGone.getMessage());
+
+        when(accountRepo.findByIdWithLock(1L)).thenReturn(Optional.of(account("sender", "100")));
+        when(accountRepo.findByIdWithLock(2L)).thenReturn(Optional.empty());
+        UsernameNotFoundException receiverGone = assertThrows(UsernameNotFoundException.class,
+                () -> accountService.transfer("sender", "receiver", BigDecimal.ONE));
+        assertEquals("Receiving account does not exist", receiverGone.getMessage());
+        verify(accountRepo, never()).save(any(Account.class));
+        verifyNoInteractions(transactionRepo);
     }
 
     @Test
@@ -602,8 +627,8 @@ public class AccountServiceTest {
         toAccount.setUsername(toUsername);
         toAccount.setBalance(new BigDecimal("500000"));
 
-        when(accountRepo.findByUsernameWithLock(fromUsername)).thenReturn(Optional.of(fromAccount));
-        when(accountRepo.findByUsernameWithLock(toUsername)).thenReturn(Optional.of(toAccount));
+        stubTransferAccount(fromUsername, fromAccount);
+        stubTransferAccount(toUsername, toAccount);
 
         IllegalStateException exception = assertThrows(
                 IllegalStateException.class,
@@ -645,8 +670,8 @@ public class AccountServiceTest {
     void transfer_rejectsWhenDailyLimitWouldBeExceeded() {
         Account sender = account("sender", "5000000");
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(transactionRepo.sumAmountSince(eq(sender), eq(TransactionType.TRANSFER_OUT), any()))
                 .thenReturn(new BigDecimal("1500000"));
 
@@ -664,8 +689,8 @@ public class AccountServiceTest {
     void transfer_allowsReachingTheDailyLimitExactly() {
         Account sender = account("sender", "5000000");
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(transactionRepo.sumAmountSince(eq(sender), eq(TransactionType.TRANSFER_OUT), any()))
                 .thenReturn(new BigDecimal("1500000"));
 
@@ -679,8 +704,8 @@ public class AccountServiceTest {
     void transfer_auditsInsufficientFundsInItsOwnTransaction() {
         Account sender = account("sender", "10");
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
 
         assertThrows(IllegalStateException.class,
                 () -> accountService.transfer("sender", "receiver", new BigDecimal("20")));
@@ -697,8 +722,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "100");
         sender.setId(1L);
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1")).thenReturn(Optional.empty());
 
         TransferResponse response = accountService.transfer("sender", "receiver", new BigDecimal("30"), "key-1");
@@ -718,8 +743,8 @@ public class AccountServiceTest {
     void transfer_withoutIdempotencyKey_storesNoKey() {
         Account sender = account("sender", "100");
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
 
         accountService.transfer("sender", "receiver", new BigDecimal("30"));
 
@@ -731,8 +756,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "70");
         sender.setId(1L);
         Account receiver = account("receiver", "30");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1"))
                 .thenReturn(Optional.of(idempotencyRecord(sender, "receiver", "30", "ref-1")));
         Transaction originalDebit = new Transaction(new BigDecimal("30"), TransactionType.TRANSFER_OUT,
@@ -763,8 +788,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "0");
         sender.setId(1L);
         Account receiver = account("receiver", "100");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1"))
                 .thenReturn(Optional.of(idempotencyRecord(sender, "receiver", "100", "ref-1")));
         Transaction originalDebit = new Transaction(new BigDecimal("100"), TransactionType.TRANSFER_OUT,
@@ -782,8 +807,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "100");
         sender.setId(1L);
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1"))
                 .thenReturn(Optional.of(idempotencyRecord(sender, "receiver", "30", "ref-1")));
 
@@ -797,8 +822,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "100");
         sender.setId(1L);
         Account other = account("other", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("other")).thenReturn(Optional.of(other));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("other", other);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1"))
                 .thenReturn(Optional.of(idempotencyRecord(sender, "receiver", "30", "ref-1")));
 
@@ -812,8 +837,8 @@ public class AccountServiceTest {
         Account sender = account("sender", "100");
         sender.setId(1L);
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.findByAccountIdAndIdempotencyKey(1L, "key-1"))
                 .thenReturn(Optional.of(idempotencyRecord(sender, "receiver", "30", "ref-1")));
         when(transactionRepo.findByReferenceIdAndType("ref-1", TransactionType.TRANSFER_OUT))
@@ -828,8 +853,8 @@ public class AccountServiceTest {
     void transfer_rollsBackWhenAnotherRequestStoredTheSameKeyFirst() {
         Account sender = account("sender", "100");
         Account receiver = account("receiver", "0");
-        when(accountRepo.findByUsernameWithLock("sender")).thenReturn(Optional.of(sender));
-        when(accountRepo.findByUsernameWithLock("receiver")).thenReturn(Optional.of(receiver));
+        stubTransferAccount("sender", sender);
+        stubTransferAccount("receiver", receiver);
         when(idempotencyRecordRepo.saveAndFlush(any()))
                 .thenThrow(new DataIntegrityViolationException("duplicate key"));
 
@@ -935,6 +960,17 @@ public class AccountServiceTest {
 
         verify(auditService).recordIndependently(AuditEventType.WITHDRAW, "sender", AuditOutcome.FAILURE,
                 "Insufficient funds, amount=5");
+    }
+
+    private long nextAccountId = 100;
+
+    /** Makes {@code typedName} resolve to {@code account}'s id and that id lock-load {@code account}. */
+    private void stubTransferAccount(String typedName, Account account) {
+        if (account.getId() == null) {
+            account.setId(nextAccountId++);
+        }
+        lenient().when(accountRepo.findIdByUsername(typedName)).thenReturn(Optional.of(account.getId()));
+        lenient().when(accountRepo.findByIdWithLock(account.getId())).thenReturn(Optional.of(account));
     }
 
     private IdempotencyRecord idempotencyRecord(Account sender, String toUsername, String amount, String ref) {

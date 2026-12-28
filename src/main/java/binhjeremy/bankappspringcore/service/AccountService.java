@@ -211,24 +211,26 @@ public class AccountService implements UserDetailsService {
             throw rejectTransfer(fromUsername, toUsername, amount, "Transfer exceeds the per-transaction limit");
         }
 
-        // Always lock rows in the same (username) order so that concurrent A->B and B->A
-        // transfers cannot each hold one lock while waiting for the other (deadlock).
-        // Compared case-insensitively, like the database collation: otherwise "alice" -> "BOB" and
-        // "bob" -> "alice" would lock the same two rows in opposite orders.
-        Account fromAccount;
-        Account toAccount;
-        if (fromUsername.toLowerCase(Locale.ROOT).compareTo(toUsername.toLowerCase(Locale.ROOT)) < 0) {
-            fromAccount = lockSender(fromUsername);
-            toAccount = lockReceiver(toUsername);
-        } else {
-            toAccount = lockReceiver(toUsername);
-            fromAccount = lockSender(fromUsername);
+        // Resolve both ids first (a plain read, no lock): the database decides which row each typed name means,
+        // so "bob", "BOB" or a legacy accented name all map to one id, whatever its collation.
+        Long fromId = accountRepo.findIdByUsername(fromUsername)
+                .orElseThrow(() -> new UsernameNotFoundException("Deposit account does not exist"));
+        Long toId = accountRepo.findIdByUsername(toUsername)
+                .orElseThrow(() -> new UsernameNotFoundException("Receiving account does not exist"));
+        if (fromId.equals(toId)) {
+            throw new IllegalStateException("Cannot transfer to the same account");
         }
 
-        // The usernames differ as Java strings, but a case-insensitive database collation can still
-        // resolve both to the same row ("Bob" vs "bob"); the persistence context then returns one instance.
-        if (fromAccount == toAccount) {
-            throw new IllegalStateException("Cannot transfer to the same account");
+        // Always lock rows in ascending id order so that concurrent A->B and B->A transfers cannot each
+        // hold one lock while waiting for the other (deadlock).
+        Account fromAccount;
+        Account toAccount;
+        if (fromId < toId) {
+            fromAccount = lockSender(fromId);
+            toAccount = lockReceiver(toId);
+        } else {
+            toAccount = lockReceiver(toId);
+            fromAccount = lockSender(fromId);
         }
 
         // Checked only after the row locks: a concurrent request with the same key waits for the first one
@@ -336,13 +338,13 @@ public class AccountService implements UserDetailsService {
         return new IllegalStateException(reason);
     }
 
-    private Account lockSender(String username) {
-        return accountRepo.findByUsernameWithLock(username)
+    private Account lockSender(Long id) {
+        return accountRepo.findByIdWithLock(id)
                 .orElseThrow(() -> new UsernameNotFoundException("Deposit account does not exist"));
     }
 
-    private Account lockReceiver(String username) {
-        return accountRepo.findByUsernameWithLock(username)
+    private Account lockReceiver(Long id) {
+        return accountRepo.findByIdWithLock(id)
                 .orElseThrow(() -> new UsernameNotFoundException("Receiving account does not exist"));
     }
 

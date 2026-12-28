@@ -16,4 +16,12 @@ public interface AccountRepo extends JpaRepository<Account, Long> {
     @Query("SELECT a FROM Account a WHERE a.username = :username")
     Optional<Account> findByUsernameWithLock(@Param("username") String username);
     Optional<Account> findByUsername(String username);
+
+    /** Id only, so no entity enters the persistence context before it is locked. */
+    @Query("SELECT a.id FROM Account a WHERE a.username = :username")
+    Optional<Long> findIdByUsername(@Param("username") String username);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Account a WHERE a.id = :id")
+    Optional<Account> findByIdWithLock(@Param("id") Long id);
 }
