@@ -2,7 +2,6 @@ package binhjeremy.bankappspringcore.repository;
 
 import binhjeremy.bankappspringcore.models.Account;
 import jakarta.persistence.LockModeType;
-import jakarta.transaction.Transactional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;

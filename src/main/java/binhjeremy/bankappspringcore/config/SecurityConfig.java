@@ -2,10 +2,12 @@ package binhjeremy.bankappspringcore.config;
 
 import binhjeremy.bankappspringcore.service.AccountService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
@@ -32,6 +34,13 @@ public class SecurityConfig {
     @Autowired
     private jwtAuthenticationFilter jwtAuthenticationFilter;
 
+    /**
+     * Direct deposits create money out of nothing (there is no payment source behind them), so they are
+     * only for local development and demos. Real money must come in through a verified external source.
+     */
+    @Value("${bank.deposit.enabled:false}")
+    private boolean depositEnabled;
+
 
     @Bean
     public AuthenticationProvider authenticationProvider() {
@@ -56,8 +65,10 @@ public class SecurityConfig {
 
         httpSecurity.authorizeHttpRequests(request -> request
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/register").permitAll()
                 .requestMatchers("/error").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/transactions/deposit")
+                .access((authentication, context) -> new AuthorizationDecision(depositEnabled))
                 .anyRequest().authenticated());
 
         httpSecurity.authenticationProvider(authenticationProvider());

@@ -41,11 +41,11 @@ public class jwtAuthenticationFilter extends OncePerRequestFilter {
                     UsernamePasswordAuthenticationToken authToken =
                             new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
                     SecurityContextHolder.getContext().setAuthentication(authToken);
-                    System.out.println("Đã xác thực thành công user: " + username); // In ra để debug
                 }
             }
         } catch (Exception e) {
-            System.out.println("Lỗi xác thực token: " + e.getMessage()); // Xem lỗi thực sự ở đây
+            // Never log the token itself; the request continues unauthenticated and gets 401.
+            logger.debug("JWT authentication failed: " + e.getMessage());
         }
 
         filterChain.doFilter(request, response);
